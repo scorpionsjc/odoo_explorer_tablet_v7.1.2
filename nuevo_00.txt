@@ -1,0 +1,188 @@
+fuciona ok todo meno cuando se reinstala :
+package com.fenix.odooexplorer;
+
+import android.os.Bundle;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.ProgressBar;
+
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+
+import org.mozilla.geckoview.GeckoRuntime;
+import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
+import org.mozilla.geckoview.GeckoView;
+
+import java.io.File;
+
+public class MainActivity extends AppCompatActivity {
+
+    private static final String TAG = "OdooExplorer";
+    private static final String ODOO_URL = "http://192.168.101.14:8070";
+
+    private static GeckoRuntime sRuntime;
+    private GeckoSession mSession;
+    private ProgressBar progressBar;
+
+    private boolean warmUpDone = false;
+    private long pageStartTime = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        // Hardware acceleration + pantalla siempre activa (kiosk)
+        getWindow().setFlags(
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED |
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED |
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        );
+
+        hideSystemUI();
+        setContentView(R.layout.activity_main);
+
+        GeckoView geckoView = findViewById(R.id.geckoview);
+        progressBar = findViewById(R.id.progressBar);
+
+        // Runtime único
+        if (sRuntime == null) {
+            sRuntime = createRuntime();
+        }
+
+        // Sesión (NO private mode → cookies + IndexedDB)
+        GeckoSessionSettings sessionSettings =
+                new GeckoSessionSettings.Builder()
+                        .usePrivateMode(false)
+                        .build();
+
+        mSession = new GeckoSession(sessionSettings);
+
+        // User Agent desktop estable para Odoo 19
+        mSession.getSettings().setUserAgentOverride(
+                "Mozilla/5.0 (Android 7.1.2; Tablet; ARMv7) Gecko/115.0 Firefox/115.0"
+        );
+        mSession.getSettings().setViewportMode(
+                GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        );
+
+        setupProgressDelegate();
+
+        mSession.open(sRuntime);
+        geckoView.setSession(mSession);
+
+        // 🔥 WARM-UP TEMPRANO (CLAVE)
+        Log.d(TAG, "🔥 Warm-up iniciado");
+        mSession.loadUri("about:blank");
+    }
+
+    /**
+     * Runtime optimizado para GeckoView 115
+     */
+    private GeckoRuntime createRuntime() {
+        String profilePath = getFilesDir().getAbsolutePath() + "/gecko_profile";
+        String cachePath = getCacheDir().getAbsolutePath() + "/gecko_cache";
+
+        new File(profilePath).mkdirs();
+        new File(cachePath).mkdirs();
+
+        GeckoRuntimeSettings settings =
+                new GeckoRuntimeSettings.Builder()
+                        .javaScriptEnabled(true)
+                        .consoleOutput(false) // evita ruido
+                        .arguments(new String[]{
+                                "--profile", profilePath,
+                                "--disk-cache-dir=" + cachePath,
+                                "--disk-cache-size=52428800",
+                                "--disable-password-manager",
+                                "--disable-features=FormAutofill,LoginManager"
+                        })
+                        .build();
+
+        return GeckoRuntime.create(this, settings);
+    }
+
+    /**
+     * Progreso y control de warm-up
+     */
+    private void setupProgressDelegate() {
+        mSession.setProgressDelegate(new GeckoSession.ProgressDelegate() {
+
+            @Override
+            public void onPageStart(@NonNull GeckoSession session,
+                                    @NonNull String url) {
+                pageStartTime = System.currentTimeMillis();
+                if (progressBar != null) {
+                    progressBar.setVisibility(View.VISIBLE);
+                    progressBar.setProgress(0);
+                }
+                Log.d(TAG, "📄 Cargando: " + url);
+            }
+
+            @Override
+            public void onPageStop(@NonNull GeckoSession session,
+                                   boolean success) {
+                long loadTime = System.currentTimeMillis() - pageStartTime;
+
+                if (progressBar != null) {
+                    progressBar.setVisibility(View.GONE);
+                }
+
+                Log.d(TAG, "✅ Página cargada en " + loadTime + " ms");
+
+                // 🔥 Al terminar about:blank → cargar Odoo real
+                if (!warmUpDone) {
+                    warmUpDone = true;
+                    Log.d(TAG, "🔥 Warm-up listo, cargando Odoo");
+                    session.loadUri(ODOO_URL);
+                }
+            }
+
+            @Override
+            public void onProgressChange(@NonNull GeckoSession session,
+                                         int progress) {
+                if (progressBar != null) {
+                    progressBar.setProgress(progress);
+                }
+            }
+        });
+    }
+
+    /**
+     * Kiosk mode
+     */
+    private void hideSystemUI() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        );
+    }
+
+    @Override
+    public void onBackPressed() {
+        // GeckoView 115 NO tiene canGoBack()
+        // En modo kiosko simplemente bloqueamos
+        Log.d(TAG, "⬅️ Back bloqueado (kiosk)");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemUI();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mSession != null) {
+            mSession.close();
+        }
+        super.onDestroy();
+    }
+}

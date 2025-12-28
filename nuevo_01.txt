@@ -1,0 +1,159 @@
+1:46 28-dic  funciono lento
+
+package com.fenix.odooexplorer;
+
+import android.os.Bundle;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.ProgressBar;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+
+import org.mozilla.geckoview.GeckoResult;
+import org.mozilla.geckoview.GeckoRuntime;
+import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
+import org.mozilla.geckoview.GeckoView;
+import org.mozilla.geckoview.WebRequestError;
+
+import java.io.File;
+
+public class MainActivity extends AppCompatActivity {
+
+    private static final String TAG = "OdooExplorer";
+    private static final String ODOO_URL = "http://192.168.101.14:8070/pos/ui"; // URL directa al POS
+
+    private static GeckoRuntime sRuntime;
+    private GeckoSession mSession;
+    private ProgressBar progressBar;
+    private GeckoView geckoView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        // Hardware Acceleration
+        getWindow().setFlags(
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        );
+
+        hideSystemUI();
+        setContentView(R.layout.activity_main);
+
+        geckoView = findViewById(R.id.geckoview);
+        progressBar = findViewById(R.id.progressBar);
+
+        if (sRuntime == null) {
+            sRuntime = createStableRuntime();
+        }
+
+        GeckoSessionSettings sessionSettings = new GeckoSessionSettings.Builder()
+                .usePrivateMode(false)
+                .userAgentOverride("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:115.0) Gecko/20100101 Firefox/115.0")
+                .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP)
+                .build();
+
+        mSession = new GeckoSession(sessionSettings);
+
+        // Asignamos delegados de diagnóstico
+        setupNavigationDelegate();
+        setupContentDelegate();
+        setupProgressDelegate();
+
+        mSession.open(sRuntime);
+        geckoView.setSession(mSession);
+
+        Log.i(TAG, "🚀 Cargando POS Odoo...");
+        mSession.loadUri(ODOO_URL);
+    }
+
+    private GeckoRuntime createStableRuntime() {
+        // Usamos un subdirectorio específico para el perfil de Odoo
+        File profileDir = new File(getFilesDir(), "odoo_profile_v1");
+        if (!profileDir.exists()) profileDir.mkdirs();
+
+        GeckoRuntimeSettings.Builder builder = new GeckoRuntimeSettings.Builder()
+                .javaScriptEnabled(true)
+                .consoleOutput(true);
+
+        builder.arguments(new String[]{
+                "--profile", profileDir.getAbsolutePath(),
+
+                // --- SOLUCIÓN AL ERROR DE STORAGE (QM_TRY) ---
+                "--user-pref", "dom.storage.enabled=true",
+                "--user-pref", "dom.indexedDB.enabled=true",
+                "--user-pref", "dom.quotaManager.use_pre_ff78_metadata_strategy=true", // Retrocompatibilidad
+                "--user-pref", "dom.storage.default_quota=524288", // Aumentar cuota a 512MB
+
+                // --- OPTIMIZACIONES DE RENDIMIENTO ---
+                "--user-pref", "layers.acceleration.force-enabled=true",
+                "--user-pref", "gfx.webrender.all=true",
+                "--user-pref", "dom.ipc.processCount=1",
+
+                // --- ESTABILIDAD DE CARGA ---
+                "--user-pref", "network.http.response.timeout=60", // Darle tiempo a la tablet lenta
+                "--user-pref", "dom.max_script_run_time=0"
+        });
+
+        return GeckoRuntime.create(this, builder.build());
+    }
+
+    private void setupNavigationDelegate() {
+        mSession.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Nullable
+            @Override
+            public GeckoResult<String> onLoadError(@NonNull GeckoSession session, @Nullable String uri, @NonNull WebRequestError error) {
+                Log.e("Odoo_Net", "Error Red: " + error.code + " en " + uri);
+                return GeckoResult.fromValue(null);
+            }
+        });
+    }
+
+    private void setupContentDelegate() {
+        mSession.setContentDelegate(new GeckoSession.ContentDelegate() {
+            @Override
+            public void onCrash(@NonNull GeckoSession session) {
+                Log.e(TAG, "☠️ CRASH DE RAM - RECARGANDO");
+                mSession.reload();
+            }
+        });
+    }
+
+    private void setupProgressDelegate() {
+        mSession.setProgressDelegate(new GeckoSession.ProgressDelegate() {
+            @Override
+            public void onPageStart(@NonNull GeckoSession session, @NonNull String url) {
+                if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
+            }
+            @Override
+            public void onPageStop(@NonNull GeckoSession session, boolean success) {
+                if (progressBar != null) progressBar.setVisibility(View.GONE);
+                Log.d(TAG, "🏁 Página cargada. Éxito: " + success);
+            }
+            @Override
+            public void onProgressChange(@NonNull GeckoSession session, int progress) {
+                if (progressBar != null) progressBar.setProgress(progress);
+            }
+        });
+    }
+
+    private void hideSystemUI() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                        View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        );
+    }
+
+    @Override protected void onResume() { super.onResume(); hideSystemUI(); }
+    @Override protected void onDestroy() {
+        if (mSession != null && mSession.isOpen()) mSession.close();
+        super.onDestroy();
+    }
+}
